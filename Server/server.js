@@ -31,8 +31,13 @@ const serverStatsRoutes = require("./routes/AdminRoutes/serverStats.route.js")
 const snapRoutes = require("./routes/snaps.js")
 
 
-
+//CASHFREE PAYMENT GATEWAY
 const cashFreeRoutes = require("./routes/cashFree.Routes.js")
+
+
+//OPERATOR ROUTES
+const operatorRoutes = require("./routes/OperatorRoutes/operator.routes.js");
+const withdrawalRoutes = require("./routes/OperatorRoutes/withdrawal.Routes.js")
 
 
 
@@ -56,7 +61,7 @@ cron.schedule('0 * * * *', async () => {
   const old = await Snap.find({
     $or: [{ viewed: true }, { expiresAt: { $lt: new Date() } }]
   });
-  for (const s of old) await fsp.unlink(s.filePath).catch(() => {});
+  for (const s of old) await fsp.unlink(s.filePath).catch(() => { });
   await Snap.deleteMany({ _id: { $in: old.map(s => s._id) } });
 });
 
@@ -105,9 +110,13 @@ app.use("/api/chat", chat)
 app.use('/api/snaps', snapRoutes);
 
 
+//Operator Routes
+app.use("/api/operator", operatorRoutes);
+app.use("/api/operator", withdrawalRoutes)
+
+
 
 //ADMIN DASHBOARD
-
 app.use("/api/admin", adminAuth)
 app.use("/api/dashboard", dashboard)
 app.use("/api/userDashboard", userDashboard)
