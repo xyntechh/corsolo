@@ -61,8 +61,6 @@ function ProfileDetails() {
     };
   }, []);
 
-
-
   const handlePhotoChange = (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -90,16 +88,12 @@ function ProfileDetails() {
     setLoading(true);
 
     try {
-     
-
-    
-
       updateSignup({
         bio,
         country,
         state,
         city,
-        profilePicture: photo, // 
+        profilePicture: photo, //
       });
 
       toast.success("Profile saved!");
@@ -111,7 +105,37 @@ function ProfileDetails() {
       setLoading(false);
     }
   };
+  const handleNext = async () => {
+    if (!photo) {
+      toast.error("Please upload a profile photo to continue!");
+      return;
+    }
 
+    if (!bio.trim() || !country.trim() || !state.trim() || !city.trim()) {
+      toast.error("Please fill in all details!");
+      return;
+    }
+
+    setLoading(true);
+
+    try {
+      updateSignup({
+        bio,
+        country,
+        state,
+        city,
+        profilePicture: photo,
+      });
+
+      toast.success("Profile saved!");
+      navigate("/signup/preferences");
+    } catch (error) {
+      console.error("Profile details error:", error);
+      toast.error("Something went wrong!");
+    } finally {
+      setLoading(false);
+    }
+  };
   return (
     <div className="fixed inset-0 w-full h-full bg-[#08080B] overflow-hidden text-white">
       {/* Background Glow — same treatment as the rest of the app */}
