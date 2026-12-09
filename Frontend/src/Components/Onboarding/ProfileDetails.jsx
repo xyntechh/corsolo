@@ -79,32 +79,7 @@ function ProfileDetails() {
   };
 
   // SECOND STEP OF THE SINGUP
-  const handleNext = async () => {
-    if (!bio || !country || !state || !city) {
-      toast.error("Please fill in all details!");
-      return;
-    }
-
-    setLoading(true);
-
-    try {
-      updateSignup({
-        bio,
-        country,
-        state,
-        city,
-        profilePicture: photo, //
-      });
-
-      toast.success("Profile saved!");
-      navigate("/signup/preferences");
-    } catch (error) {
-      console.error("Profile details error:", error);
-      toast.error("Something went wrong while uploading photo");
-    } finally {
-      setLoading(false);
-    }
-  };
+ 
   const handleNext = async () => {
     if (!photo) {
       toast.error("Please upload a profile photo to continue!");
