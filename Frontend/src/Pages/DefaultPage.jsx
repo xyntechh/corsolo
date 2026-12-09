@@ -4,7 +4,6 @@ import heroImage from "../assets/hero.png";
 import { MessageCircle, Video, MapPin, ShieldCheck, Mail } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 
-
 import Footer from "../Components/Footer";
 
 export default function Navbar() {
@@ -192,18 +191,28 @@ export default function Navbar() {
               city — all in one secure platform.
             </p>
 
-            <div className="mt-10 flex flex-col sm:flex-row items-center justify-center gap-5">
-              <Link to="/chathome">
-                <button className="bg-purple-600 hover:bg-purple-700 px-8 py-3 rounded-full font-semibold transition">
-                  Random Chat
+            <div className="mt-10 flex flex-col sm:flex-row items-center justify-center gap-4">
+              {/* Guest Chat */}
+              <Link to="/guest" className="w-full sm:w-auto">
+                <button className="w-full bg-purple-600 hover:bg-purple-700 text-white px-8 py-3.5 rounded-full font-semibold shadow-lg shadow-purple-600/20 transition-all duration-300 hover:scale-105">
+                  Chat as a Guest
                 </button>
               </Link>
 
+              {/* Sign Up */}
               <button
-              onClick={handleVideoChatClick}
-               className="border border-purple-500 hover:bg-purple-900/20 px-8 py-3 rounded-full font-semibold transition">
-                Video Chat
+                onClick={handleVideoChatClick}
+                className="w-full sm:w-auto border border-purple-500 text-white hover:bg-purple-600 px-8 py-3.5 rounded-full font-semibold transition-all duration-300 hover:scale-105"
+              >
+                Sign Up
               </button>
+
+              {/* Login */}
+              <Link to="/login" className="w-full sm:w-auto">
+                <button className="w-full border border-white/20 text-white/80 hover:text-white hover:border-purple-500 hover:bg-purple-500/10 px-8 py-3.5 rounded-full font-semibold transition-all duration-300">
+                  Login
+                </button>
+              </Link>
             </div>
           </div>
 
@@ -277,7 +286,7 @@ export default function Navbar() {
           </div>
         </div>
 
-       <Footer />
+        <Footer />
       </div>
     </>
   );

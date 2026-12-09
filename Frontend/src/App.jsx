@@ -17,7 +17,6 @@ import SignUp from "./Pages/SignUp";
 import Partner from "./Pages/Partner";
 import PartnerDashboardContent from "./Partner/Pages/PartnerDashboardContent.jsx";
 import PartnerMainDashboard from "./Partner/Pages/PartnerMain.jsx";
-import ChatHome from "./Pages/ChatHome.jsx";
 import ChatHomeClone2 from "./Pages/DatingHomePageClone.jsx";
 import GuestRoute from "./Secure/GuestRoute.jsx";
 import ChatScreen from "./Components/DatingHomePage/ChatScreen.jsx";
@@ -78,14 +77,6 @@ function App() {
     <Routes>
       <Route path="/" element={<DefaultPage />} />
       <Route path="/chatScreen" element={<ChatScreen />} />
-      <Route
-        path="/chathome"
-        element={
-          <GuestRoute>
-            <ChatHome />{" "}
-          </GuestRoute>
-        }
-      />
       <Route
         path="/signUp"
         element={

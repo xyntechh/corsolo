@@ -1,9 +1,13 @@
 const { Server } = require("socket.io");
 const dotenv = require("dotenv");
 const queues = require("./queue.js");
+const ops = require("./operatorManager");
+const jwt = require("jsonwebtoken");
+
 
 const chatsNew = require("../models/chatsNew.model.js");
 const Message = require("../models/message.model.js");
+const Operator = require("../models/OperatorModel/operator.model.js");
 
 const { setIO, onlineUsers } = require("./socketManager");
 
@@ -51,26 +55,42 @@ module.exports = (server) => {
   // ── HELPER 2: user ko queue me daalo aur 30s ka timeout set karo
   function enqueueWaiting(io, socket, data) {
     const entry = { socketId: socket.id, ...data };
-
-    // hamesha random queue me daalo
     queues.random.push(entry);
-
-    // agar apna gender wali queue exist karti hai (male/female), usme bhi daalo
-    if (queues[data.gender]) {
-      queues[data.gender].push(entry);
-    }
-
-    //update queue sending to admin dashbaord
+    if (queues[data.gender]) queues[data.gender].push(entry);
     emitQueueUpdate(io);
 
-    const timeout = setTimeout(() => {
+
+    const isPaidChat = data.mode === "female" || data.mode === "male";
+    const waitMs = isPaidChat ? 20000 : 30000;
+
+    const timeout = setTimeout(async () => {
       removeFromAllQueues(socket.id);
       waitingUsers.delete(socket.id);
-      socket.emit("waitingOver");
-    }, 30000);
 
-    console.log(data.gender);
-    console.log(queues);
+      /*  if (!isPaidChat) {
+          return socket.emit("waitingOver")
+        } */
+
+
+      return socket.emit("waitingOver")
+
+
+
+
+      // 20s me koi female nahi mili: operator fallback
+      /*  const assigned = await assignToOperator(io, socket, data);
+        if (!assigned) {
+          // koi operator free nahi: pending list me daalo, 60s tak wait
+          ops.pending.push(entry);
+          const giveUp = setTimeout(() => {
+            const i = ops.pending.findIndex((u) => u.socketId === socket.id);
+            if (i !== -1) ops.pending.splice(i, 1);
+            waitingUsers.delete(socket.id);
+            socket.emit("waitingOver");
+          }, 60000);
+          waitingUsers.set(socket.id, { timeout: giveUp });
+        } */
+    }, waitMs);
 
     waitingUsers.set(socket.id, { timeout });
     socket.emit("waitingForMatch", { waiting: true });
@@ -79,6 +99,104 @@ module.exports = (server) => {
   // ── HELPER 3: mutual match check — candidate bhi mujhse match karna chahta ho
   function theyWantMe(candidate, myData) {
     return candidate.mode === "random" || candidate.mode === myData.gender;
+  }
+
+  async function assignToOperator(io, socket, data) {
+    try {
+
+      console.log("Trying to assign to operator:", data);
+      const op = ops.getFreeOperator();
+      if (!op) return false;
+
+      const opSocket = io.sockets.sockets.get(op.socketId);
+
+      if (!opSocket) {
+        ops.removeOperator(op.operatorId);
+        return false;
+      }
+
+      // Create operator chat
+      const chat = await chatsNew.create({
+        participants: [data.userId],
+        operator: op.operatorId,
+        chatType: "operator",
+      });
+
+      const roomId = chat._id.toString();
+
+      socket.join(roomId);
+      opSocket.join(roomId);
+
+      op.activeCount++;
+
+      ops.operatorRooms.set(roomId, {
+        userSocketId: socket.id,
+        operatorSocketId: opSocket.id,
+        userId: data.userId.toString(),
+        operatorId: op.operatorId.toString(),
+      });
+
+      activeChats.set(socket.id, {
+        roomId,
+        partnerSocketId: opSocket.id,
+        operatorId: op.operatorId,
+      });
+
+      // Send matched event to user
+      socket.emit("matched", {
+        roomId,
+        partnerName: op.displayName,
+        partnerId: op.operatorId,
+        chatId: chat._id.toString(),
+        friendStatus: "none",
+        friendRequestId: null,
+      });
+
+      // Send new chat to operator dashboard
+      opSocket.emit("newOperatorChat", {
+        roomId,
+        chatId: chat._id.toString(),
+        userId: data.userId.toString(),
+        userName: data.partnerName || "Guest User",
+      });
+
+      console.log("Operator chat assigned:", roomId);
+      return true;
+
+    } catch (error) {
+      console.log("assignToOperator error:", error);
+      return false;
+    }
+  }
+
+  // operator free hone par pending users ko assign karo
+  async function drainPending(io) {
+    while (ops.pending.length > 0) {
+      const entry = ops.pending[0];
+      const userSocket = io.sockets.sockets.get(entry.socketId);
+
+      if (!userSocket) { ops.pending.shift(); continue; }   // user chala gaya
+      if (!ops.getFreeOperator()) break;                     // koi free nahi
+
+      ops.pending.shift();
+      const w = waitingUsers.get(entry.socketId);
+      if (w) { clearTimeout(w.timeout); waitingUsers.delete(entry.socketId); }
+
+      await assignToOperator(io, userSocket, entry);
+    }
+  }
+
+  // operator wali chat khatam hone par slot free karo
+  async function releaseOperatorChat(io, roomId) {
+    const info = ops.operatorRooms.get(roomId);
+    if (!info) return;
+    const op = ops.operators.get(info.operatorId);
+    if (op) {
+      op.activeCount = Math.max(0, op.activeCount - 1);
+      io.to(op.socketId).emit("userLeftChat", { roomId });
+    }
+    ops.operatorRooms.delete(roomId);
+    await drainPending(io);
   }
 
   // ── MAIN MATCHING FUNCTION
@@ -231,13 +349,14 @@ module.exports = (server) => {
           partnerSocket.leave(chat.roomId);
           activeChats.delete(chat.partnerSocketId);
           partnerSocket.emit("partnerSkipped");
+          if (chat.operatorId) await releaseOperatorChat(io, chat.roomId);
         }
       }
 
       await tryMatch(io, socket, data);
     });
 
-    socket.on("exitChat", () => {
+    socket.on("exitChat", async () => {
       const chat = activeChats.get(socket.id);
 
       if (chat) {
@@ -245,10 +364,18 @@ module.exports = (server) => {
         activeChats.delete(socket.id);
 
         const partnerSocket = io.sockets.sockets.get(chat.partnerSocketId);
+
+        // NOTIFY PARTNER THAT USER HAS EXITED
         if (partnerSocket) {
           partnerSocket.leave(chat.roomId);
           activeChats.delete(chat.partnerSocketId);
           partnerSocket.emit("partnerSkipped");
+          if (chat.operatorId) await releaseOperatorChat(io, chat.roomId);
+        }
+
+        // NOTIFY OPERATOR THAT USER HAS EXITED
+        if (chat.operatorId) {
+          io.to(chat.roomId).emit("userLeftChat", { roomId: chat.roomId, reason: "userExited" });
         }
       }
 
@@ -259,7 +386,7 @@ module.exports = (server) => {
       waitingUsers.delete(socket.id);
     });
 
-    socket.on("disconnect", () => {
+    socket.on("disconnect", async () => {
       const chat = activeChats.get(socket.id);
 
       if (chat) {
@@ -269,6 +396,20 @@ module.exports = (server) => {
         }
         activeChats.delete(socket.id);
         activeChats.delete(chat.partnerSocketId);
+        if (chat.operatorId) await releaseOperatorChat(io, chat.roomId);
+      }
+
+      // agar ye socket operator ka tha
+      const op = ops.getBySocket(socket.id);
+      if (op) {
+        for (const [roomId, info] of ops.operatorRooms.entries()) {
+          if (info.operatorId === op.operatorId) {
+            io.to(info.userSocketId).emit("partnerDisconnected");
+            activeChats.delete(info.userSocketId);
+            ops.operatorRooms.delete(roomId);
+          }
+        }
+        ops.removeOperator(op.operatorId);
       }
 
       removeFromAllQueues(socket.id);
@@ -290,40 +431,122 @@ module.exports = (server) => {
       lastPartnerMap.delete(socket.id);
     });
 
+
     socket.on("sendMessage", async (data) => {
-      console.log("sendMessage event received:", data);
       try {
+        const {
+          chatId,
+          roomId,
+          message,
+          messageType = "text",
+          mediaUrl = null,
+          snapId = null,
+        } = data;
+
+        if (!chatId || !roomId) return;
+
+        // Verify socket is actually in this chat room
+        if (!socket.rooms.has(roomId)) return;
+
+        let senderId;
+        let receiverId;
+        let senderModel = "User";
+        let receiverModel = "User";
+        let senderName = data.senderName || "User";
+        let senderProfilePicture = data.senderProfilePicture || null;
+
+        // Check whether this is an operator chat
+        const operatorRoom = ops.operatorRooms.get(roomId);
+
+        if (operatorRoom) {
+          // Verify chat ID matches room ID
+          if (chatId.toString() !== roomId.toString()) return;
+
+          const currentOperator = ops.getBySocket(socket.id);
+
+          if (
+            currentOperator &&
+            currentOperator.operatorId === operatorRoom.operatorId
+          ) {
+            // Operator -> User
+            senderId = operatorRoom.operatorId;
+            receiverId = operatorRoom.userId;
+            senderModel = "Operator";
+            receiverModel = "User";
+            senderName = currentOperator.displayName;
+          } else if (socket.id === operatorRoom.userSocketId) {
+            // User -> Operator
+            senderId = operatorRoom.userId;
+            receiverId = operatorRoom.operatorId;
+            senderModel = "User";
+            receiverModel = "Operator";
+          } else {
+            return;
+          }
+        } else {
+          // Normal User -> User chat
+          senderId = data.senderId;
+          receiverId = data.receiverId;
+
+          if (!senderId || !receiverId) return;
+        }
+
         const newMessage = await Message.create({
-          chat: data.chatId,
-          sender: data.senderId,
-          receiver: data.receiverId,
-          message: data.message || "null",
+          chat: chatId,
+          sender: senderId,
+          senderModel,
+          receiver: receiverId,
+          receiverModel,
+          message: message || "null",
           delivered: true,
-          messageType: data.messageType || "text",
-          mediaUrl: data.mediaUrl || null,
-          snapId: data.snapId || null,
+          messageType,
+          mediaUrl,
+          snapId,
         });
 
-        await chatsNew.findByIdAndUpdate(data.chatId, {
-          lastMessage: data.messageType === "text" ? data.message : `📎 ${data.messageType}`,
-          lastMessageSender: data.senderId,
+        const lastMessage =
+          messageType === "text" ? message : `📎 ${messageType}`;
+
+        const chatUpdate = {
+          lastMessage,
           lastMessageAt: new Date(),
+          lastMessageSenderType: senderModel,
+        };
+
+        if (senderModel === "Operator") {
+          chatUpdate.lastMessageSender = null;
+          chatUpdate.lastMessageOperator = senderId;
+        } else {
+          chatUpdate.lastMessageSender = senderId;
+          chatUpdate.lastMessageOperator = null;
+        }
+
+        await chatsNew.findByIdAndUpdate(chatId, {
+          $set: chatUpdate,
         });
 
         const messageObj = newMessage.toObject();
 
-        io.to(data.roomId).emit("receiveMessage", {
+        io.to(roomId).emit("receiveMessage", {
           ...messageObj,
           sender: messageObj.sender.toString(),
           receiver: messageObj.receiver.toString(),
-          senderName: data.senderName,
-          senderProfilePicture: data.senderProfilePicture,
-          snapId: data.snapId
+          senderModel,
+          receiverModel,
+          senderName,
+          senderProfilePicture,
+          snapId,
+          roomId,
         });
+
       } catch (err) {
-        console.log(err);
+        console.log("sendMessage error:", err);
+        socket.emit("messageError", {
+          message: "Message could not be sent",
+        });
       }
     });
+
 
     socket.on("sendFriendRequest", async (data) => {
       try {
@@ -382,5 +605,89 @@ module.exports = (server) => {
     socket.on("joinRoom", (chatId) => {
       socket.join(chatId);
     });
+
+
+
+    socket.on("operatorOnline", async ({ token }) => {
+      try {
+        if (!token) {
+          return socket.emit("operatorError", "Token required");
+        }
+
+        const decoded = jwt.verify(token, process.env.JWT_SECRET);
+
+        // Sirf operator token allow hoga
+        if (decoded.type !== "operator") {
+          return socket.emit("operatorError", "Not allowed");
+        }
+
+        // Operator collection se account find hoga
+        const operator = await Operator.findById(decoded.id);
+
+        if (!operator || !operator.isActive) {
+          return socket.emit("operatorError", "Operator not found or disabled");
+        }
+
+        // Operator ko online register karo
+        ops.addOperator({
+          operatorId: operator._id.toString(),
+          userId: operator._id,
+          socketId: socket.id,
+          displayName: operator.name,
+          maxChats: operator.maxChats || 3,
+        });
+
+        socket.join("operators");
+
+        socket.emit("operatorReady", {
+          operatorId: operator._id,
+          name: operator.name,
+          maxChats: operator.maxChats || 3,
+        });
+
+        console.log(
+          `Operator ${operator.name} online. Max chats: ${operator.maxChats}`
+        );
+
+        // Pending paid users assign karo
+        await drainPending(io);
+
+      } catch (error) {
+        console.log("Operator online error:", error.message);
+        socket.emit("operatorError", "Invalid token");
+      }
+    });
+
+
+
+    socket.on("operatorOffline", async () => {
+      const op = ops.getBySocket(socket.id);
+
+      if (!op) return;
+
+      for (const [roomId, info] of ops.operatorRooms.entries()) {
+        if (info.operatorId === op.operatorId) {
+          io.to(info.userSocketId).emit("partnerDisconnected");
+
+          activeChats.delete(info.userSocketId);
+          ops.operatorRooms.delete(roomId);
+        }
+      }
+
+      ops.removeOperator(op.operatorId);
+
+      console.log(`Operator ${op.displayName} offline`);
+    });
+
+
+    socket.on("operatorEndChat", async ({ roomId }) => {
+      const info = ops.operatorRooms.get(roomId);
+      if (!info) return;
+      io.to(info.userSocketId).emit("partnerSkipped");
+      activeChats.delete(info.userSocketId);
+      await releaseOperatorChat(io, roomId);
+    });
+
+
   });
 };
